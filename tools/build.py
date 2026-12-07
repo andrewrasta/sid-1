@@ -3,10 +3,11 @@
 # Copyright (C) 2026 Leo Kuroshita (@kurogedelic), Hügelton Instruments
 """Build SID-1 (on Dinghy, Felucca and SLOOP's platform): the app, the update loader and an installable .fwsc package.
 
-  tools/build.py [--release X.Y[-suffix]]
+  tools/build.py [--release X.Y[-suffix]] [--board fm1|smk37] [--model pro|elite|mke|all]
 
 Outputs in build/: sid1.bin (app), loader/ota.bin (update loader),
-sid1.fwsc (package). See README.md for the toolchain and the SDK.
+sid1.fwsc (package; smk37: sid-1-smk37.fwsc, sid-1-smk37-elite.fwsc, sid-1-smk37-mke.fwsc).
+See README.md and SMK37.md for the toolchain and the SDK.
 
 The JieLi toolchain is Linux x86-64 only. JIELI_TOOLCHAIN points at it; on
 macOS (or with JIELI_DOCKER=1) each tool runs in a linux/amd64 container.
@@ -48,6 +49,11 @@ SDK_SHA256 = {
 }
 
 PRODUCT = "FM-1_960"                # SID-1: 96N (OUR_LOADER in the installer wants FM-1_9NN). A fork: pick your own
+BOARD = "fm1"                       # fm1 (default) or smk37: BOARD env or --board
+BOARD_PREFIX = {"fm1": "FM-1_96", "smk37": "SMK-37 Pro_96"}
+BOARD_DEFS = {"fm1": [], "smk37": ["-DBOARD_SMK37=1"]}       # the FM-1 build gets no new flag (byte-identical)
+MODELS = {"pro": "SMK-37 Pro", "elite": "SMK-37 Elite", "mke": "MKE-P37"}
+SMK_DATA_FAMILY = "SID1"            # the SMK store's owner tag (smk_store.h): 1..7 of A-Z 0-9
 VERSION = None                      # APP_VER for release builds
 APP = os.environ.get("APP", "sid1")     # firmware/src/APP.c is the app
 # Third-party sources an app links as their own objects, with their own optimisation
@@ -126,7 +132,7 @@ def ldr_wrap(image):
 def build_loader():
     LDR.mkdir(parents=True, exist_ok=True)
     src = FW / "loader"
-    flags = [*CFLAGS, "-Ifirmware/hal", "-Ifirmware/src"]
+    flags = [*CFLAGS, *BOARD_DEFS[BOARD], "-Ifirmware/hal", "-Ifirmware/src"]
     tc_all(("cc", "-c", src / "crt0_ldr.S", "-o", LDR / "crt0_ldr.o"),
            ("cc", *flags, "-c", src / "loader.c", "-o", LDR / "loader.o"))
     elf = LDR / "loader.elf"
@@ -155,7 +161,12 @@ def build_loader():
 # ---- app
 
 def build_app():
-    flags = [*CFLAGS, "-Ifirmware/hal", "-Ifirmware/src", "-Ifirmware/gen", f'-DFELUCCA_ID="{PRODUCT}"', f'-DAPP_VER="{VERSION or "DEV"}"']
+    flags = [*CFLAGS, *BOARD_DEFS[BOARD], "-Ifirmware/hal", "-Ifirmware/src", "-Ifirmware/gen", f'-DFELUCCA_ID="{PRODUCT}"', f'-DAPP_VER="{VERSION or "DEV"}"']
+    if BOARD == "smk37":
+        fam = os.environ.get("SID1_DATA_FAMILY") or os.environ.get("SMK_DATA_FAMILY") or os.environ.get("FELUCCA_DATA_FAMILY") or SMK_DATA_FAMILY
+        if not re.fullmatch(r"[A-Z0-9]{1,7}", fam):
+            raise SystemExit("SID1_DATA_FAMILY: 1..7 of A-Z 0-9")
+        flags.append(f'-DSID1_DATA_FAMILY="{fam}"')
     cmds = [("cc", "-c", FW / "crt0.S", "-o", OUT / "crt0.o"),
             ("cc", "-c", FW / "hal" / "fm1_vec.S", "-o", OUT / "fm1_vec.o"),
             ("cc", "-c", FW / "hal" / "fm1_isr.S", "-o", OUT / "fm1_isr.o"),
@@ -167,7 +178,14 @@ def build_app():
         extra.append(obj)
     tc_all(*cmds)
     elf = OUT / f"{APP}.elf"
-    tc("pi32v2/bin/ld", "--gc-sections", "-e", "_start", "-T", FW / "app.ld", OUT / "crt0.o", OUT / "fm1_vec.o",
+    ld = FW / "app.ld"
+    if APP_SLOT != 0x8DFBC:          # another board's app slot (SMK-37): the same script, its XIP length
+        txt = ld.read_text()
+        if txt.count("LENGTH = 0x8DFBC") != 1:
+            raise SystemExit("app.ld: the XIP LENGTH line was not found")
+        ld = OUT / "app.ld"
+        ld.write_text(txt.replace("LENGTH = 0x8DFBC", f"LENGTH = {APP_SLOT:#X}".replace("0X", "0x")))
+    tc("pi32v2/bin/ld", "--gc-sections", "-e", "_start", "-T", ld, OUT / "crt0.o", OUT / "fm1_vec.o",
        OUT / "fm1_isr.o", OUT / f"{APP}.o", *extra, "-o", elf)
     for sect in ("text.bin", "data.bin", "ramtext.bin"):
         (OUT / sect).unlink(missing_ok=True)
@@ -195,6 +213,8 @@ def build_app():
             img += blob
     img += b"\xff" * (-len(img) % 4)
     (OUT / f"{APP}.bin").write_bytes(img)
+    if BOARD == "smk37":
+        (OUT / "app.bin").write_bytes(img)
     return bytes(img), syms, dis, rt
 
 
@@ -280,21 +300,31 @@ def mmio_check():
     return errors
 
 
-def main():
-    global PRODUCT, VERSION
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--release", metavar="X.Y", help="release build: identity FM-1_96Y, version string X.Y")
-    ap.add_argument("--sdk", type=Path, help="JieLi AC79 SDK checkout (default: $AC79_SDK)")
-    a = ap.parse_args()
-    name = f"{APP}.fwsc"
-    if a.release:                   # one digit each: the identity has room for two (X.Y; a .Z only in the text)
-        m = re.fullmatch(r"(\d)\.(\d)(\.\d)?(-[A-Za-z0-9]+)?", a.release)
+def build_one(board, model, release, sdk):
+    global PRODUCT, VERSION, BOARD, APP_SLOT
+    BOARD = board
+    BOARD_DEFS["smk37"] = ["-DBOARD_SMK37=1"]
+    BOARD_PREFIX["smk37"] = "SMK-37 Pro_96"
+    fm1pkg_make.set_board(BOARD)
+    APP_SLOT = fm1pkg_make.APP_SLOT
+    stem = APP if BOARD == "fm1" else "sid-1"
+    suffix = "" if BOARD == "fm1" else "-" + BOARD
+    PRODUCT = BOARD_PREFIX[BOARD] + "0"
+    VERSION = None
+    if model != "pro":              # another model name: identity, loader and update record (fm1_cc.h SMK_MODEL)
+        BOARD_DEFS[BOARD] = [*BOARD_DEFS[BOARD], f'-DSMK_MODEL="{MODELS[model]}"']
+        BOARD_PREFIX[BOARD] = BOARD_PREFIX[BOARD].replace(MODELS["pro"], MODELS[model])
+        PRODUCT = BOARD_PREFIX[BOARD] + "0"
+        suffix += "-" + model
+    name = f"{stem}{suffix}.fwsc"
+    if release:                     # one digit each: the identity has room for two (X.Y; a .Z only in the text)
+        m = re.fullmatch(r"(\d)\.(\d)(\.\d)?(-[A-Za-z0-9]+)?", release)
         if not m:
-            raise SystemExit(f"--release {a.release}: use X.Y, X.Y.Z or X.Y-suffix, one digit each")
-        PRODUCT = "FM-1_96" + m[2]
+            raise SystemExit(f"--release {release}: use X.Y, X.Y.Z or X.Y-suffix, one digit each")
         VERSION = m[1] + "." + m[2] + (m[3] or "")
-        name = f"{APP}-{a.release}.fwsc"
-    fm1pkg_make.SDK = a.sdk
+        PRODUCT = BOARD_PREFIX[BOARD] + m[2]
+        name = f"{stem}-{release}{suffix}.fwsc"
+    fm1pkg_make.SDK = sdk
     for rel, sha in SDK_SHA256.items():          # fail early without the SDK
         if hashlib.sha256(fm1pkg_make.sdk_file(rel)).hexdigest() != sha:
             print(f"warning: SDK {rel} differs from AC79NN_SDK_V1.2.1; the package will not match the reference")
@@ -316,8 +346,34 @@ def main():
     (OUT / name).write_bytes(pkg)
     print(f"app      {OUT / (APP + '.bin')}  {len(img)} B")
     print(f"loader   {LDR / 'ota.bin'}  {len(ota)} B")
-    print(f"package  {OUT / name}  {len(pkg)} B, identity {PRODUCT}")
+    print(f"package  {OUT / name}  {len(pkg)} B, identity {PRODUCT}" + (f", board {BOARD}" if BOARD != "fm1" else ""))
     return 0
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("pos_board", nargs="?", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("pos_model", nargs="?", default=None, help=argparse.SUPPRESS)
+    ap.add_argument("--release", metavar="X.Y", help="release build: identity FM-1_96Y, version string X.Y")
+    ap.add_argument("--board", choices=sorted(BOARD_PREFIX), default=None,
+                    help="target board: fm1 (default) or smk37 (default: $BOARD, else fm1)")
+    ap.add_argument("--model", choices=[*sorted(MODELS), "all"], default=None,
+                    help="smk37: the model name, pro (default), elite, mke or all (default: $MODEL, else pro)")
+    ap.add_argument("--sdk", type=Path, help="JieLi AC79 SDK checkout (default: $AC79_SDK)")
+    a = ap.parse_args()
+    board = (a.board or a.pos_board or os.environ.get("BOARD") or "fm1").lower().replace("-", "")
+    if board not in BOARD_PREFIX:
+        raise SystemExit(f"BOARD={board}: use fm1 or smk37")
+    model = (a.model or a.pos_model or os.environ.get("MODEL") or "pro").lower()
+    if model == "all":
+        if board != "smk37":
+            raise SystemExit("MODEL=all requires BOARD=smk37")
+        for m in ("pro", "elite", "mke"):
+            build_one(board, m, a.release, a.sdk)
+        return 0
+    if model not in MODELS or (model != "pro" and board != "smk37"):
+        raise SystemExit(f"MODEL={model}: pro, elite or mke, with BOARD=smk37")
+    return build_one(board, model, a.release, a.sdk)
 
 
 if __name__ == "__main__":

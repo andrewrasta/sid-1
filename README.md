@@ -145,6 +145,8 @@ SID-1 keeps its library in a part of the flash OPN-1 does not use, so switching 
 to the official firmware or another one, use the [FM-1 Firmware Hub](https://fm1.designburgapps.com) in Chrome or
 Edge.
 
+**M-Vave SMK-37:** see [SMK-37 instructions](SMK37.md).
+
 ## Building and testing
 
 You need Python 3 with Pillow, the JieLi toolchain and the AC79 SDK (see `tools/get_toolchain.sh` and

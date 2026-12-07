@@ -1,0 +1,114 @@
+# smk37-port.yaml: every decision for one SMK-37 port, in one place.
+#
+# Filled from the owner's answers (AGENTS.md, step 0) and implemented in step 4.
+
+firmware:
+  name: "SID-1"             # the project's own name, unchanged on the SMK-37
+  upstream: "https://github.com/putchdev/sid-1"
+  base: "1d0555b"           # initial commit on main
+  family: other             # Dinghy platform with Felucca / SLOOP HAL
+  board_layer: by_hand      # Dinghy SMK-37 board layer (after SLOOP / Felucca SMK-37 target)
+  lost_on_smk:
+    - "TRS MIDI IN (PH8 is a key-matrix row on the SMK-37)"
+  priorities:
+    - "Two C64 SID chips (6581 / 8580, 6 voices, 6 parts) playable across all 37 keys and 16 pads"
+    - "Hands-on shaping with 4 fader banks (ENV, FILTER, PULSE, VIBRATO), pitch/mod wheels, K1-K8 knobs, and page buttons"
+    - "Patch library (128 slots), parts setup, and drum sample kit persisted safely in the SMK-37 store window"
+
+delivery:
+  mode: upstream            # upstream PR on branch smk37
+  pr: ""
+  fork: ""
+  package: "sid-1-smk37.fwsc, sid-1-smk37-elite.fwsc, sid-1-smk37-mke.fwsc"
+  usb_name: "SID-1 FM-1"
+  data_family: "SID1"       # store owner tag (SMK_DATA_FAMILY in build.py, 4 chars, UNTAGGED_OK = 0)
+  copyright: "Ported to the M-Vave SMK-37 by andrii.tsyhanok (ra5ta)."
+
+models:
+  - pro                     # SMK-37 Pro; also used for Starrykey 37 Play
+  - elite                   # SMK-37 Elite
+  - mke                     # MKE-P37
+
+keys:
+  middle: fm1               # keys 5..31 (F3..G5) = the FM-1's 27 keys, velocity from factory curves (0xC1000 trimdat)
+  outer: extend             # outer 10 keys (C3..E3, G#5..C6) extend the range through the firmware's key path
+  outer_drums: {}
+  velocity: factory         # factory calibration curves at 0xC1000 (read-only)
+
+pads:
+  pattern: steps            # 16 white keys F3..G5 (keyboard order for playing notes; reading order on wavetable steps)
+  order: reading            # reading: pads 1-8 top row (hardware pads 0..7), 9-16 bottom (8..15); keyboard: low row bottom
+  colours: screen           # C64 screen palette (blue, light blue, cyan, green, yellow, white)
+  idle: dim                 # dim C64 blue at rest, landmarks brighter
+  playhead: bright          # bright green / white on hit or active step
+  picker:
+    enabled: false
+    knob: K4
+    page: "< >"
+    pin: KNOB BANK
+  velocity: true            # pads play with velocity
+  notes: "Play the 16 white keys F3..G5 in keyboard order (bottom row F3..F4, top row G4..G5); on WAVETABLE pages top row shows steps 1..8 in reading order"
+
+faders:
+  pattern: banks            # 4 banks on FADER BANK with soft takeover
+  takeover: soft            # soft: a fader acts only once it moves (also after a bank change)
+  bank_button: FADER BANK
+  banks:
+    A: [attack, decay, sustain, release]
+    B: [filter cutoff, filter res, filter speed, filter end]
+    C: [pulse width, pwm speed, pwm min, pwm max]
+    D: [vibrato delay, vibrato speed, vibrato depth, fine tune]
+  fixed: []
+  screen: bar               # header message on bank change and fader move
+
+wheels:
+  pitch:
+    target: bend            # pitch bend on the edited part
+    range_semitones: 2      # +-2 semitones default (follows part's bend_range)
+    applies_to: selected
+  mod:
+    target: vibrato         # vibrato depth modulation + USB MIDI CC1
+    detail: "Adds up to +-1 semitone of vibrato on the edited part and sends CC 1"
+  calibration: auto         # self-calibrating (smk_wheel.h): centre at power-on, range widens as seen, dead band
+
+rules:
+  no_doubles: true
+  doubles_allowed:
+    - "Fader banks A..D provide direct hands-on access to ENV, FILTER, PULSE, and VIBRATO parameters across all pages"
+
+knobs:
+  layout: fm1               # K1 MASTER, K2 SELECT, K3 ALGORITHM, K4 PRESETS, K5-K8 KNOB 1-4 (shown as K5-K8 on screen)
+  K1: master
+  K2: select
+  K3: algorithm
+  K4: presets
+  K5: dial 1
+  K6: dial 2
+  K7: dial 3
+  K8: dial 4
+  step: detent              # one encoder step per detent
+  pages: {}
+
+buttons:
+  map: printed              # 14 FM-1 buttons by printed meaning on the SMK-37
+  names: firmware
+  extra:
+    KNOB BANK: "held: panel check screen (flash JEDEC, trimdat, ADC, faders, wheels, buttons, keys, pads)"
+    FADER BANK: "cycle fader bank A / B / C / D (LED lit off bank A)"
+    "<": "page back"
+    ">": "page forward"
+
+screen:
+  style: keep               # keep the SID-1 C64 UI, show K5..K8 on the four page dials
+  colours: "C64 palette (blue background, light blue border and labels, cyan, green, yellow, orange)"
+  rules:
+    - group screens by meaning; the knob block at the bottom of the screen
+    - the screen shows what you touch first (value next to the thing, a short hint line)
+    - same colours and same places on screen and panel
+    - no hidden modes; play first, few menus
+
+pedal: none
+
+modes: {}
+
+open_questions: []

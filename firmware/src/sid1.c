@@ -346,6 +346,9 @@ static struct {
 } flt[2];
 
 static void voice_reg(uint32_t v, uint32_t reg, uint32_t val) { q(v / 3u, (v % 3u) * 7u + reg, val); }
+#if BOARD_SMK37
+static uint8_t smk_modw;                        /* mod wheel 0..127 (sid1_smk.h) */
+#endif
 
 static uint32_t pitch(const voice_t *v)         /* the frequency register for the voice's step */
 {
@@ -355,10 +358,21 @@ static uint32_t pitch(const voice_t *v)         /* the frequency register for th
     if (p->wt_len && (p->wt_abs >> v->pos & 1u)) c = (int32_t)p->wt_note[v->pos] * 100 + p->fine;
     else {
         c = ((int32_t)v->note + p->transpose + (p->wt_len ? (int8_t)p->wt_note[v->pos] : 0)) * 100 + p->fine;
+#if BOARD_SMK37
+        {
+            int32_t vd = (int32_t)p->vib_depth + (v->part == ed_part ? (int32_t)smk_modw / 2 : 0);
+            if (vd > 255) vd = 255;
+            if (vd && (v->frames >= p->vib_delay || (v->part == ed_part && smk_modw))) {
+                int32_t ph = v->vib_phase, tri = ph < 128 ? ph - 64 : 191 - ph;
+                c += tri * vd / 64;
+            }
+        }
+#else
         if (p->vib_depth && v->frames >= p->vib_delay) {   /* a triangle, -depth..depth */
             int32_t ph = v->vib_phase, tri = ph < 128 ? ph - 64 : 191 - ph;
             c += tri * p->vib_depth / 64;
         }
+#endif
         c += t->bend * t->bend_range * 100 / 8192;
     }
     if (c < 0) c = 0;
@@ -466,7 +480,12 @@ static void frame(void)                         /* a player frame: wavetables, s
             if (w <= lo || w < 0) { w = lo > 0 ? lo : 0; v->pw_step = (int16_t)(v->pw_step < 0 ? -v->pw_step : v->pw_step); }
             v->pw = (uint16_t)w;
         }
+#if BOARD_SMK37
+        if ((p->vib_depth && v->frames >= p->vib_delay) || (v->part == ed_part && smk_modw))
+            v->vib_phase = (uint8_t)(v->vib_phase + (p->vib_speed ? p->vib_speed : 16u));
+#else
         if (p->vib_depth && v->frames >= p->vib_delay) v->vib_phase = (uint8_t)(v->vib_phase + p->vib_speed);
+#endif
         voice_update(k);
         if (!v->on && v->frames > 2000u) v->active = 0;   /* (40 s after its start and released: let it be) */
     }
@@ -1123,6 +1142,10 @@ static void draw_knobs(void)                    /* the page's four: an arc, the 
         v = knob_get(page, k);
         lit = (uint32_t)((v - kn->lo) * 45 / (kn->hi - kn->lo) + 1);
         for (i = 0; i < 46u; i++) cv_rect(cx + ARC[i][0] - 1, cy + ARC[i][1] - 1, 3, 3, i < lit ? KNOB_C[k] : C_BOX);
+#if BOARD_SMK37
+        s[0] = 'K'; s[1] = (char)('5' + k); s[2] = 0;
+        cv_text(cx - 26, 152, &FONT_S, s, C_MUTE);
+#endif
         knob_text(page, k, v, s);
         text_c(cx - 30, 60, 178, s, C_WHITE);
         text_c(cx - 30, 60, 195, kn->name, C_LBL);
@@ -1393,6 +1416,10 @@ static void page_tell(void)                     /* the patch playing changed on 
     out16(0x3C, cur_slot);
 }
 
+#if BOARD_SMK37
+#include "sid1_smk.h"
+#endif
+
 static void app_main(void)
 {
     static const uint8_t PAGE_BTN[][3] = {      /* a button, its page, its second page (again) */
@@ -1432,6 +1459,9 @@ static void app_main(void)
             if (up >> k & 1u) part_note_off(ed_part, held[k]);
             fm1_led_key(KEY_LED(k), keys >> k & 1u);
         }
+#if BOARD_SMK37
+        smk_poll(base);
+#endif
 
         b = fm1_input_edges(&rel);
         if (b & (1u << BTN_OCT_DOWN) && oct > -3) oct--;
@@ -1446,6 +1476,9 @@ static void app_main(void)
             edited = 0;
         }
         if (b & ~(1u << BTN_OCT_DOWN | 1u << BTN_OCT_UP)) dirty = BANDS_ALL;
+#if BOARD_SMK37
+        smk_buttons(b);
+#endif
         if (oct != ui_oct) { ui_oct = oct; dirty |= BAND_FOOT; }
 
         w = fm1_enc_take(ENC_PRESETS);
@@ -1510,6 +1543,10 @@ static void app_main(void)
         fm1_led_key(BTN_ARP, page == PG_WT || page == PG_WT2);
         fm1_led_key(BTN_GLO, page == PG_GLO);
         fm1_led_key(BTN_SAVE, edited);
+#if BOARD_SMK37
+        smk_leds(base);
+        if (smk_check()) continue;
+#endif
         for (m = 0, k = 0; k < 6u; k++) m |= (uint32_t)vc[k].on << k | (uint32_t)vc[k].active << (k + 8u);
         if (m != shown_v) { shown_v = m; dirty |= BAND_FOOT; }
         if (fm1_ms - t_tell >= 200u) { t_tell = fm1_ms; page_tell(); }
